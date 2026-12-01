@@ -1,0 +1,35 @@
+[project]
+name = "churn-mlops"
+version = "1.0.0"
+description = "Pipeline MLOps de predicción de abandono (churn) de clientes bancarios con Prefect, MLflow y FastAPI."
+authors = [
+    {name = "Adrian Felipe Grateron Ramirez"}
+]
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "prefect (==3.8.8)",
+    "mlflow (==3.17.0)",
+    "scikit-learn (==1.9.1)",
+    "pandas (==3.0.6)",
+    "numpy (==2.5.4)",
+    "pyyaml (==6.0.3)",
+    "fastapi (==0.154.0)",  # Prefect 3.8.8 falla con fastapi >= 0.155
+    "uvicorn (==0.54.0)"
+]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[dependency-groups]
+dev = [
+    "pytest (==9.1.1)"
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

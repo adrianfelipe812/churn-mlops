@@ -1,0 +1,52 @@
+proyecto:
+  experimento_entrenamiento: "churn-entrenamiento"
+  experimento_inferencia: "churn-inferencia"
+
+datos:
+  ruta: "data/Customer-Churn-Records.csv"
+  objetivo: "Exited"
+  # Identificadores (no aportan información) y "Complain", que se excluye por
+  # fuga de datos: el 99.5 % de los clientes con queja abandonan el banco, así
+  # que el modelo "vería" la respuesta y las métricas dejarían de ser realistas.
+  columnas_excluidas:
+    - "RowNumber"
+    - "CustomerId"
+    - "Surname"
+    - "Complain"
+
+modelo:
+  semilla: 42
+  test_size: 0.2
+  # Tipos válidos: logistic_regression, random_forest, gradient_boosting
+  candidatos:
+    - nombre_run: "logistic-regression"
+      tipo: "logistic_regression"
+      parametros:
+        max_iter: 1000
+    - nombre_run: "random-forest"
+      tipo: "random_forest"
+      parametros:
+        n_estimators: 200
+        max_depth: 10
+    - nombre_run: "gradient-boosting"
+      tipo: "gradient_boosting"
+      parametros:
+        n_estimators: 100
+
+# "columnas" acepta "ALL", "NUMERIC" o una lista de nombres de columnas.
+features:
+  - nombre: "ALL"
+    columnas: "ALL"
+  - nombre: "NUMERIC"
+    columnas: "NUMERIC"
+
+metricas:
+  umbral: 0.5
+
+registro:
+  nombre_modelo: "modelo_churn_clientes"
+  umbral_auc: 0.70
+
+inferencia:
+  tamano_lote: 50
+  carpeta_salida: "data/predicciones"
