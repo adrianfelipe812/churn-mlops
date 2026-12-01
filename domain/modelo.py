@@ -1,4 +1,4 @@
-"""Lógica de dominio: selección de features, pipeline, partición y métricas.
+"""Lógica de dominio: selección de features, pipeline, partición, validación y métricas.
 
 No depende de MLflow ni de Prefect, así que se puede probar con pytest sin
 levantar servicios.
@@ -12,9 +12,10 @@ from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.utils.class_weight import compute_sample_weight
 
 # Nombres de tipo usados en configs/config.yaml -> clase de scikit-learn
 MODELOS = {
@@ -107,6 +108,44 @@ def evaluar_modelo(pipeline, X_test, y_test, umbral: float = 0.5) -> dict:
         "recall": float(recall_score(y_test, y_pred, zero_division=0)),
         "accuracy": float(accuracy_score(y_test, y_pred)),
     }
+
+
+def pesos_muestra(y: pd.Series, balancear: bool = False):
+    """Pesos por observación para compensar el desbalance (~20 % de churn).
+
+    Con `balancear=True` cada clase pesa lo mismo en el ajuste, lo que sube el
+    recall de la clase positiva con el umbral de 0,5. Se usan pesos de muestra
+    (y no `class_weight`) porque GradientBoosting no admite `class_weight`.
+    """
+    return compute_sample_weight("balanced", y) if balancear else None
+
+
+def entrenar_pipeline(pipeline: Pipeline, X: pd.DataFrame, y: pd.Series, balancear: bool = False) -> Pipeline:
+    """Ajusta el pipeline, con pesos balanceados si se pide."""
+    pesos = pesos_muestra(y, balancear)
+    if pesos is None:
+        return pipeline.fit(X, y)
+    return pipeline.fit(X, y, classifier__sample_weight=pesos)
+
+
+def auc_validacion_cruzada(
+    pipeline: Pipeline,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    folds: int = 5,
+    semilla: int = 42,
+    balancear: bool = False,
+) -> tuple[float, float]:
+    """AUC media y desviación con validación cruzada estratificada, solo sobre train.
+
+    Es la métrica con la que se elige el mejor candidato: así el conjunto de
+    prueba queda intacto para reportar un desempeño final sin sesgo de selección.
+    """
+    cv = StratifiedKFold(n_splits=folds, shuffle=True, random_state=semilla)
+    pesos = pesos_muestra(y_train, balancear)
+    params = {"classifier__sample_weight": pesos} if pesos is not None else None
+    puntajes = cross_val_score(pipeline, X_train, y_train, cv=cv, scoring="roc_auc", params=params)
+    return float(puntajes.mean()), float(puntajes.std())
 
 
 def preparar_entrada(modelo, df: pd.DataFrame) -> pd.DataFrame:

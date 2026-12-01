@@ -17,6 +17,12 @@ datos:
 modelo:
   semilla: 42
   test_size: 0.2
+  # Validación cruzada estratificada sobre train: con ella se elige el mejor
+  # candidato, y el conjunto de prueba solo se usa para reportar.
+  folds_cv: 5
+  # Solo el ~20 % abandona. Con true cada clase pesa lo mismo al entrenar, lo
+  # que sube el recall (se detectan más clientes que se van) a costa de precisión.
+  balancear_clases: true
   # Tipos válidos: logistic_regression, random_forest, gradient_boosting
   candidatos:
     - nombre_run: "logistic-regression"
@@ -45,6 +51,8 @@ metricas:
 
 registro:
   nombre_modelo: "modelo_churn_clientes"
+  # Métrica de selección y de comparación con el champion (AUC media en CV).
+  metrica_seleccion: "cv_auc"
   umbral_auc: 0.70
 
 inferencia:

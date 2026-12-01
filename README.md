@@ -7,6 +7,28 @@ Pipeline MLOps de extremo a extremo que predice si un cliente abandonará el ban
 automáticamente al mejor como `champion`, ejecuta inferencias programadas con
 **Prefect** y sirve el modelo mediante una API **FastAPI**.
 
+## Resultados
+
+Mejor modelo: **Gradient Boosting con todas las variables**, con un AUC de
+**0,862 ± 0,006** en validación cruzada (5 folds sobre train) y de **0,874 en test**.
+Con el umbral de 0,5 y clases balanceadas, detecta al **76 %** de los clientes que se
+van (recall); la mitad de los clientes que marca como riesgo alto (precision 0,50)
+efectivamente abandona.
+
+| Candidato | Features | CV-AUC (train) | AUC test | Recall | Precision |
+|---|---|---|---|---|---|
+| **gradient-boosting** | **ALL** | **0,862 ± 0,006** | **0,874** | **0,76** | **0,50** |
+| random-forest | ALL | 0,856 ± 0,006 | 0,870 | 0,72 | 0,55 |
+| gradient-boosting | NUMERIC | 0,840 ± 0,006 | 0,861 | 0,75 | 0,49 |
+| random-forest | NUMERIC | 0,838 ± 0,005 | 0,859 | 0,71 | 0,53 |
+| logistic-regression | ALL | 0,766 ± 0,008 | 0,780 | 0,72 | 0,39 |
+| logistic-regression | NUMERIC | 0,745 ± 0,006 | 0,771 | 0,72 | 0,37 |
+
+Sin balancear las clases, el mismo Gradient Boosting tenía casi el mismo AUC (0,877),
+pero solo detectaba al 51 % de los que se van. Las cifras salen de una ejecución con
+semilla 42 y pueden variar en el tercer decimal según la plataforma. Las decisiones de
+método están explicadas en [docs/DECISIONES.md](docs/DECISIONES.md).
+
 ## Arquitectura
 
 ```
@@ -38,12 +60,16 @@ infrastructure/
   flows/          flows de Prefect: prueba, entrenamiento, inferencia, despliegue
   api/            API REST con FastAPI
 services/         docker-compose de MLflow y Prefect
-tests/            pruebas con pytest
-notebooks/        exploración
-docs/             documentación
+tests/            pruebas con pytest (dominio y API)
+docs/             decisiones de método (DECISIONES.md)
 ```
 
 ## Dataset
+
+[Bank Customer Churn](https://www.kaggle.com/datasets/radheshyamkollipara/bank-customer-churn),
+de Radheshyam Kollipara en Kaggle (`Customer-Churn-Records.csv`). Se incluye en `data/`
+para que el proyecto corra sin pasos extra. Los términos de uso son los de la página
+original del dataset; la licencia MIT de este repositorio cubre solo el código.
 
 10.000 clientes de un banco europeo (Francia, España y Alemania); el 20,4 % abandona.
 Variables usadas: `CreditScore`, `Geography`, `Gender`, `Age`, `Tenure`, `Balance`,
@@ -66,12 +92,19 @@ Definidos en [configs/config.yaml](configs/config.yaml):
 | gradient-boosting | `gradient_boosting` | ALL, NUMERIC |
 
 Cada combinación es un run en el experimento `churn-entrenamiento`, con parámetros,
-métricas (AUC, F1, precision, recall, accuracy) y el modelo con su firma. La partición
-train/test es estratificada (80/20, semilla 42).
+métricas y el modelo con su firma. La partición train/test es estratificada
+(80/20, semilla 42).
 
-**Promoción:** el mejor run por AUC se registra como nueva versión de
-`modelo_churn_clientes` y recibe el alias `champion` solo si su AUC es ≥ 0,70 y
-supera al champion vigente.
+- **Selección sin tocar test:** cada candidato se evalúa con validación cruzada
+  estratificada de 5 folds sobre train (`cv_auc`, `cv_auc_std`). El conjunto de test
+  solo se usa para reportar las métricas finales (`auc`, `f1`, `precision`, `recall`,
+  `accuracy`); así el número reportado no queda inflado por haber elegido con él.
+- **Clases balanceadas:** con `balancear_clases: true`, cada clase pesa lo mismo al
+  entrenar (pesos de muestra, válidos para los tres algoritmos). Sube el recall a cambio
+  de precisión. Se desactiva en `config.yaml`.
+- **Promoción:** el mejor run por `cv_auc` se registra como nueva versión de
+  `modelo_churn_clientes` y recibe el alias `champion` solo si su `cv_auc` es ≥ 0,70 y
+  supera al del champion vigente.
 
 ## Requisitos
 
@@ -82,9 +115,21 @@ supera al champion vigente.
 ## Instalación
 
 ```bash
-poetry lock      # solo la primera vez: actualiza poetry.lock (fastapi 0.154.0 y uvicorn)
 poetry install
 poetry run python -c "import prefect, mlflow, sklearn, fastapi; print('ok')"
+```
+
+`poetry.lock` está sincronizado con `pyproject.toml`, así que no hace falta
+`poetry lock`. FastAPI queda fijado en 0.154.0 porque Prefect 3.8.8 falla con
+versiones posteriores.
+
+**Sin Docker ni servidor de MLflow** (prueba rápida en local): basta con apuntar MLflow
+a un archivo SQLite. Prefect levanta un servidor temporal por sí solo si no hay
+`PREFECT_API_URL`.
+
+```powershell
+$env:MLFLOW_TRACKING_URI = "sqlite:///mlflow.db"
+poetry run python -m infrastructure.flows.entrenamiento_flow
 ```
 
 ## Uso
@@ -129,6 +174,12 @@ poetry run python -m infrastructure.flows.inferencia_flow      # predice un lote
 Las predicciones se guardan en `data/predicciones/prediccion_<fecha>.csv` y como
 artefacto en el experimento `churn-inferencia`.
 
+> **Lote simulado.** No hay una fuente de clientes nuevos, así que el flow de inferencia
+> toma una muestra del mismo dataset de entrenamiento. Sirve para demostrar el flujo,
+> pero esas predicciones **no miden el desempeño real**: el modelo ya vio a varios de
+> esos clientes. El run queda marcado con el tag `origen_lote`. En producción hay que
+> reemplazar `tarea_obtener_lote` por la lectura de clientes reales.
+
 ### 4. Programar con Prefect
 
 ```bash
@@ -147,7 +198,9 @@ poetry run uvicorn infrastructure.api.main:app --reload --port 8000
 - Documentación interactiva: http://localhost:8000/docs
 - `GET /health`: estado y versión del modelo cargado
 - `POST /reload`: recarga el champion tras un nuevo entrenamiento
-- `POST /predict`: probabilidad y predicción de churn
+- `POST /predict`: probabilidad de churn y clasificación de riesgo (alto/bajo según
+  el umbral de `config.yaml`). `Geography`, `Gender` y `Card Type` solo aceptan los
+  valores del dataset; cualquier otro devuelve 422.
 
 Ejemplo:
 
@@ -161,9 +214,10 @@ curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -
 poetry run pytest -q
 ```
 
-Las pruebas cubren la configuración, la selección de features (incluida la exclusión
-de `Complain`), la partición estratificada y el entrenamiento y evaluación del pipeline.
-No necesitan MLflow ni Prefect levantados.
+Las pruebas (22) cubren la configuración, la selección de features (incluida la
+exclusión de `Complain`), la partición estratificada, el entrenamiento y evaluación
+del pipeline, el balanceo de clases, la validación cruzada y la validación de entradas
+de la API. No necesitan MLflow ni Prefect levantados.
 
 ## Reutilizar en otro proyecto
 
@@ -172,3 +226,8 @@ No necesitan MLflow ni Prefect levantados.
 2. Ajusta candidatos y features en `config.yaml`; para añadir otro algoritmo, agrégalo
    al diccionario `MODELOS` de `domain/modelo.py`.
 3. Actualiza el esquema `ClienteInput` de la API.
+
+## Licencia
+
+Código bajo licencia [MIT](LICENSE). El dataset conserva los términos de su fuente
+original (ver [Dataset](#dataset)).

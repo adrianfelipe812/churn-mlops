@@ -7,10 +7,13 @@ from sklearn.linear_model import LogisticRegression
 from configs import cargar_config
 from domain.modelo import (
     MODELOS,
+    auc_validacion_cruzada,
     construir_pipeline,
     crear_clasificador,
     dividir_datos,
+    entrenar_pipeline,
     evaluar_modelo,
+    pesos_muestra,
     preparar_entrada,
     seleccionar_features,
 )
@@ -96,3 +99,39 @@ def test_preparar_entrada_ignora_columnas_extra(df, config):
     entrada = preparar_entrada(pipeline, df.head(5))
     assert list(entrada.columns) == list(X.columns)
     assert pipeline.predict_proba(entrada).shape == (5, 2)
+
+
+def test_pesos_muestra_balancean_clases(df):
+    y = df["Exited"]
+    assert pesos_muestra(y, balancear=False) is None
+    pesos = pesos_muestra(y, balancear=True)
+    # Con pesos balanceados, cada clase suma el mismo peso total.
+    assert pesos[y == 1].sum() == pytest.approx(pesos[y == 0].sum())
+
+
+@pytest.mark.parametrize("tipo, parametros", [
+    ("logistic_regression", {"max_iter": 1000}),
+    ("gradient_boosting", {"n_estimators": 50}),
+])
+def test_balancear_sube_recall(df, config, tipo, parametros):
+    X = seleccionar_features(df, "ALL", config["datos"]["columnas_excluidas"])
+    X_train, X_test, y_train, y_test = dividir_datos(X, df["Exited"], semilla=42)
+
+    recalls = {}
+    for balancear in (False, True):
+        pipeline = construir_pipeline(tipo, parametros, X_train, semilla=42)
+        entrenar_pipeline(pipeline, X_train, y_train, balancear=balancear)
+        recalls[balancear] = evaluar_modelo(pipeline, X_test, y_test)["recall"]
+    assert recalls[True] > recalls[False]
+
+
+def test_validacion_cruzada_usa_solo_train(df, config):
+    X = seleccionar_features(df, "ALL", config["datos"]["columnas_excluidas"])
+    X_train, _, y_train, _ = dividir_datos(X, df["Exited"], semilla=42)
+    pipeline = construir_pipeline("logistic_regression", {"max_iter": 1000}, X_train, semilla=42)
+
+    media, desviacion = auc_validacion_cruzada(pipeline, X_train, y_train, folds=3, balancear=True)
+    assert 0.6 < media < 0.95
+    assert 0 <= desviacion < 0.1
+    # cross_val_score trabaja sobre clones: el pipeline original sigue sin ajustar.
+    assert not hasattr(pipeline, "classes_")

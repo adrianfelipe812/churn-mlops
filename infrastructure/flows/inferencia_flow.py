@@ -1,7 +1,14 @@
 """Flow de inferencia por lotes con el modelo `champion`.
 
-Toma un lote de clientes (simulado con una muestra del dataset), predice la
-probabilidad de abandono y guarda el resultado en CSV y en MLflow.
+Toma un lote de clientes, predice la probabilidad de abandono y guarda el
+resultado en CSV y en MLflow.
+
+Importante: no hay una fuente de clientes nuevos, así que el lote se simula con
+una muestra del mismo dataset de entrenamiento. Sirve para demostrar el flujo
+(carga del champion, predicción, registro), pero esas predicciones NO miden el
+desempeño real del modelo: varios de esos clientes ya los vio al entrenar. En
+producción, `tarea_obtener_lote` debe leer clientes nuevos (base de datos, API,
+archivo diario). El run queda marcado con el tag `origen_lote`.
 
 Ejecución desde la raíz del proyecto:
     poetry run python -m infrastructure.flows.inferencia_flow
@@ -42,7 +49,10 @@ def tarea_cargar_champion(config: dict):
 
 @task(name="obtener_lote", cache_policy=NO_CACHE)
 def tarea_obtener_lote(config: dict):
-    """Simula la llegada de clientes nuevos con una muestra aleatoria."""
+    """Simula la llegada de clientes nuevos con una muestra aleatoria del dataset.
+
+    Reemplazar por la lectura de clientes reales en producción (ver docstring del módulo).
+    """
     df = cargar_datos_churn(config=config)
     lote = df.sample(n=min(config["inferencia"]["tamano_lote"], len(df)))
     # En producción no se conoce la etiqueta real: se elimina del lote.
@@ -72,6 +82,7 @@ def tarea_predecir_y_guardar(modelo, lote, version, run_id_modelo, config: dict)
             "modelo_nombre": config["registro"]["nombre_modelo"],
             "modelo_version": str(version),
             "modelo_run_id": str(run_id_modelo),
+            "origen_lote": "simulado_desde_dataset_entrenamiento",
         })
         mlflow.log_metrics({
             "filas_predichas": len(resultados),

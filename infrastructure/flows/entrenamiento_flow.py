@@ -1,6 +1,9 @@
 """Flow de entrenamiento: entrena cada candidato × conjunto de features,
 registra los runs en MLflow y promueve al mejor como `champion` si mejora.
 
+El mejor candidato se elige por AUC en validación cruzada sobre train
+(`cv_auc`); las métricas sobre test se registran solo como reporte final.
+
 Ejecución desde la raíz del proyecto:
     poetry run python -m infrastructure.flows.entrenamiento_flow
 """
@@ -19,7 +22,14 @@ from prefect import flow, task
 from prefect.cache_policies import NO_CACHE
 
 from configs import cargar_config
-from domain.modelo import construir_pipeline, dividir_datos, evaluar_modelo, seleccionar_features
+from domain.modelo import (
+    auc_validacion_cruzada,
+    construir_pipeline,
+    dividir_datos,
+    entrenar_pipeline,
+    evaluar_modelo,
+    seleccionar_features,
+)
 from scripts.load_data import cargar_datos_churn
 
 mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
@@ -37,6 +47,8 @@ def tarea_entrenar_y_registrar(df, candidato: dict, feature_config: dict, config
 
     datos = config["datos"]
     semilla = config["modelo"]["semilla"]
+    folds = config["modelo"].get("folds_cv", 5)
+    balancear = bool(config["modelo"].get("balancear_clases", False))
     tipo_modelo = candidato["tipo"]
     parametros = candidato.get("parametros", {}) or {}
     nombre_features = feature_config["nombre"]
@@ -61,13 +73,19 @@ def tarea_entrenar_y_registrar(df, candidato: dict, feature_config: dict, config
             "n_features": X.shape[1],
             "semilla": semilla,
             "test_size": config["modelo"]["test_size"],
+            "folds_cv": folds,
+            "balancear_clases": balancear,
             **parametros,
         })
 
         pipeline = construir_pipeline(tipo_modelo, parametros, X_train, semilla=semilla)
-        pipeline.fit(X_train, y_train)
+        cv_auc, cv_auc_std = auc_validacion_cruzada(
+            pipeline, X_train, y_train, folds=folds, semilla=semilla, balancear=balancear
+        )
+        entrenar_pipeline(pipeline, X_train, y_train, balancear=balancear)
 
         metricas = evaluar_modelo(pipeline, X_test, y_test, umbral=config["metricas"]["umbral"])
+        metricas.update({"cv_auc": cv_auc, "cv_auc_std": cv_auc_std})
         mlflow.log_metrics(metricas)
 
         firma = infer_signature(X_train, pipeline.predict(X_train))
@@ -79,10 +97,12 @@ def tarea_entrenar_y_registrar(df, candidato: dict, feature_config: dict, config
             serialization_format="cloudpickle",
         )
 
-    print(f"{run_name}: AUC={metricas['auc']:.4f}  F1={metricas['f1']:.4f}")
+    print(f"{run_name}: CV-AUC={cv_auc:.4f}±{cv_auc_std:.4f}  test AUC={metricas['auc']:.4f}  "
+          f"recall={metricas['recall']:.3f}  precision={metricas['precision']:.3f}")
     return {
         "run_id": run.info.run_id,
         "model_uri": model_info.model_uri,
+        "cv_auc": cv_auc,
         "auc": metricas["auc"],
         "modelo": tipo_modelo,
         "features": nombre_features,
@@ -96,23 +116,28 @@ def tarea_promover_si_mejora(resultados: list[dict], config: dict) -> str | None
     client = MlflowClient()
     nombre_modelo = config["registro"]["nombre_modelo"]
     umbral_auc = config["registro"]["umbral_auc"]
+    metrica = config["registro"].get("metrica_seleccion", "cv_auc")
 
-    mejor = max(resultados, key=lambda r: r["auc"])
-    print(f"Mejor candidato: {mejor['modelo']} ({mejor['features']}) AUC={mejor['auc']:.4f}")
+    mejor = max(resultados, key=lambda r: r[metrica])
+    print(f"Mejor candidato: {mejor['modelo']} ({mejor['features']}) "
+          f"{metrica}={mejor[metrica]:.4f}  test AUC={mejor['auc']:.4f}")
 
-    if mejor["auc"] < umbral_auc:
-        print(f"AUC por debajo del umbral mínimo ({umbral_auc}). No se promueve.")
+    if mejor[metrica] < umbral_auc:
+        print(f"{metrica} por debajo del umbral mínimo ({umbral_auc}). No se promueve.")
         return None
 
-    auc_champion = None
+    valor_champion = None
     try:
         version_champion = client.get_model_version_by_alias(nombre_modelo, "champion")
-        auc_champion = client.get_run(version_champion.run_id).data.metrics.get("auc")
-        print(f"Champion vigente: versión {version_champion.version}, AUC={auc_champion:.4f}")
+        valor_champion = client.get_run(version_champion.run_id).data.metrics.get(metrica)
+        if valor_champion is None:
+            print(f"El champion vigente (versión {version_champion.version}) no tiene '{metrica}'; se reemplaza.")
+        else:
+            print(f"Champion vigente: versión {version_champion.version}, {metrica}={valor_champion:.4f}")
     except Exception:
         print("No hay champion registrado; este será el primero.")
 
-    if auc_champion is not None and mejor["auc"] <= auc_champion:
+    if valor_champion is not None and mejor[metrica] <= valor_champion:
         print("No supera al champion vigente. El alias no cambia.")
         return None
 
@@ -122,7 +147,8 @@ def tarea_promover_si_mejora(resultados: list[dict], config: dict) -> str | None
         "estado": "aprobado",
         "modelo": mejor["modelo"],
         "features": mejor["features"],
-        "auc": f"{mejor['auc']:.4f}",
+        "cv_auc": f"{mejor['cv_auc']:.4f}",
+        "auc_test": f"{mejor['auc']:.4f}",
     }.items():
         client.set_model_version_tag(nombre_modelo, version.version, clave, valor)
 

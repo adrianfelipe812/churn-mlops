@@ -6,6 +6,7 @@ Documentación interactiva: http://localhost:8000/docs
 """
 import os
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import mlflow
 import mlflow.sklearn
@@ -68,8 +69,8 @@ class ClienteInput(BaseModel):
     )
 
     CreditScore: int = Field(..., ge=300, le=900, description="Puntaje de crédito")
-    Geography: str = Field(..., description="País: France, Spain o Germany")
-    Gender: str = Field(..., description="Female o Male")
+    Geography: Literal["France", "Germany", "Spain"] = Field(..., description="País")
+    Gender: Literal["Female", "Male"]
     Age: int = Field(..., ge=18, le=100)
     Tenure: int = Field(..., ge=0, description="Años como cliente")
     Balance: float = Field(..., ge=0)
@@ -78,7 +79,9 @@ class ClienteInput(BaseModel):
     IsActiveMember: int = Field(..., ge=0, le=1)
     EstimatedSalary: float = Field(..., ge=0)
     Satisfaction_Score: int = Field(..., alias="Satisfaction Score", ge=1, le=5)
-    Card_Type: str = Field(..., alias="Card Type", description="SILVER, GOLD, PLATINUM o DIAMOND")
+    # Valores fijos: un texto mal escrito devuelve 422 en lugar de ignorarse en
+    # silencio (el OneHotEncoder usa handle_unknown="ignore").
+    Card_Type: Literal["SILVER", "GOLD", "PLATINUM", "DIAMOND"] = Field(..., alias="Card Type")
     Point_Earned: int = Field(..., alias="Point Earned", ge=0)
 
 
@@ -126,6 +129,8 @@ def predict(cliente: ClienteInput):
     return PrediccionOutput(
         probabilidad_churn=round(probabilidad, 4),
         prediccion=prediccion,
-        descripcion="El cliente abandonará el banco" if prediccion else "El cliente se quedará en el banco",
+        descripcion=(
+            "Riesgo alto de abandono" if prediccion else "Riesgo bajo de abandono"
+        ) + f" (umbral {UMBRAL})",
         version_modelo=str(estado["version"]),
     )
